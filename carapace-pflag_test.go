@@ -1994,3 +1994,44 @@ func TestOptargDelimiterDisabledPrefixAmbiguity(t *testing.T) {
 		t.Errorf("for flag %q: got value %q, want %q", got[0], got[1], wantVal)
 	}
 }
+
+func TestFlagFieldMutationAfterParse(t *testing.T) {
+	f := NewFlagSet("mutation", ContinueOnError)
+	f.StringN("stringa", "a", "0", "string value")
+	f.StringN("stringx", "x", "0", "string value")
+
+	// Parse once so any lookup fast-path state exists before mutation.
+	if err := f.Parse([]string{"--stringa", "one"}); err != nil {
+		t.Errorf("expected no error, got %s", err)
+	}
+
+	// OptargDelimiter and NoOptDefVal are mutable on Flag after
+	// registration; parsing must keep honoring the mutated values.
+	f.Lookup("stringa").OptargDelimiter = '/'
+	f.Lookup("stringx").OptargDelimiter = ':'
+
+	args := []string{
+		"-stringa/two",
+		"-stringx:three",
+	}
+	want := []string{
+		"stringa", "two",
+		"stringx", "three",
+	}
+	got := []string{}
+	store := func(flag *Flag, value string) error {
+		got = append(got, flag.Name)
+		if len(value) > 0 {
+			got = append(got, value)
+		}
+		return nil
+	}
+	if err := f.ParseAll(args, store); err != nil {
+		t.Errorf("expected no error, got %s", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("fail to restore the args")
+		t.Errorf("Got:  %v", got)
+		t.Errorf("Want: %v", want)
+	}
+}

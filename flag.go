@@ -1165,6 +1165,22 @@ func (f *FlagSet) stripUnknownFlagValue(args []string) []string {
 }
 
 func (f *FlagSet) findLongFlag(s string) (*Flag, bool) {
+	// Fast path for the default '=' delimiter: the candidate name is the
+	// token up to the first '=' and resolves by direct map lookup. Since
+	// OptargDelimiter is mutable on Flag, the hit is verified and anything
+	// else falls back to the scan below, which stays authoritative.
+	name := s
+	if i := strings.IndexByte(s, '='); i >= 0 {
+		name = s[:i]
+	}
+	normalName := NormalizedName(name)
+	if f.normalizeNameFunc != nil {
+		normalName = f.normalizeFlagName(name)
+	}
+	if flag, ok := f.formal[normalName]; ok && flag.OptargDelimiter == '=' {
+		return flag, true
+	}
+
 	for formalName, flag := range f.formal {
 		if name := strings.SplitN(s, string(flag.OptargDelimiter), 2)[0]; f.normalizeFlagName(name) == formalName {
 			return flag, true
@@ -1280,26 +1296,34 @@ func (f *FlagSet) parseNargs(flag *Flag, args []string) (value string, outargs [
 }
 
 func (f *FlagSet) findShortFlag(s string) (*Flag, bool) {
-	// Exact shorthand match takes priority.
+	// Exact shorthand match takes priority. Fast path for the default '='
+	// delimiter resolves by direct map lookup; since OptargDelimiter is
+	// mutable on Flag, the hit is verified and anything else falls back to
+	// the scan below, which stays authoritative.
+	name := s
+	if i := strings.IndexByte(s, '='); i >= 0 {
+		name = s[:i]
+	}
+	if flag, ok := f.shorthands[name]; ok && flag.OptargDelimiter == '=' {
+		return flag, true
+	}
+
+	var best *Flag
+	bestLen := 0
 	for shorthand, flag := range f.shorthands {
 		if name := strings.SplitN(s, string(flag.OptargDelimiter), 2)[0]; name == shorthand {
 			return flag, true
 		}
-	}
-	// optarg flags with a disabled delimiter accept directly attached
-	// values: "rvalue" matches shorthand "r". Prefer the longest matching
-	// shorthand to reduce ambiguity when one shorthand is a prefix of
-	// another.
-	var best *Flag
-	bestLen := 0
-	for shorthand, flag := range f.shorthands {
+		// optarg flags with a disabled delimiter accept directly attached
+		// values: "rvalue" matches shorthand "r". Prefer the longest matching
+		// shorthand to reduce ambiguity when one shorthand is a prefix of
+		// another. Exact matches above always win over attached values.
 		if flag.NoOptDefVal != "" && flag.HasDisabledDelimiter() &&
 			strings.HasPrefix(s, shorthand) && len(s) > len(shorthand) &&
-			s[len(shorthand)] != '=' {
-			if len(shorthand) > bestLen {
-				best = flag
-				bestLen = len(shorthand)
-			}
+			s[len(shorthand)] != '=' &&
+			len(shorthand) > bestLen {
+			best = flag
+			bestLen = len(shorthand)
 		}
 	}
 	if best != nil {
