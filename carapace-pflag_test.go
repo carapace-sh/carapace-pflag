@@ -1273,9 +1273,10 @@ func TestOptargDelimiterDisabledNonPosix(t *testing.T) {
 			// optarg: -r alone uses NoOptDefVal, "value" is a positional, not the flag value
 		},
 		{
-			name:    "delimiter not recognized",
+			name:    "leading equals is literal value",
 			args:    []string{"-r=value"},
-			wantErr: true,
+			wantErr: false,
+			wantVal: "=value",
 		},
 	}
 
@@ -1814,6 +1815,153 @@ func TestOptargDelimiterDisabledValueWithEquals(t *testing.T) {
 	}
 }
 
+// TestOptargDelimiterDisabledValueStartingWithEquals tests that an attached
+// value starting with '=' is treated as a literal value character:
+// -r=a -> flag "r" with value "=a" (and -r= -> value "="), across flag
+// modes (Default, ShorthandOnly, NameAsShorthand).
+func TestOptargDelimiterDisabledValueStartingWithEquals(t *testing.T) {
+	tests := []struct {
+		name   string
+		setup  func(*FlagSet)
+		args   []string
+		wantKV []string
+	}{
+		{
+			name: "posix",
+			setup: func(f *FlagSet) {
+				f.StringP("r", "r", "", "recurse")
+			},
+			args:   []string{"-r=a"},
+			wantKV: []string{"r", "=a"},
+		},
+		{
+			name: "shorthandonly",
+			setup: func(f *FlagSet) {
+				f.StringS("r", "r", "", "recurse")
+			},
+			args:   []string{"-r=a"},
+			wantKV: []string{"r", "=a"},
+		},
+		{
+			name: "name-as-shorthand multi-char",
+			setup: func(f *FlagSet) {
+				f.StringN("recurse", "r", "", "recurse")
+			},
+			args:   []string{"-recurse=a"},
+			wantKV: []string{"recurse", "=a"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := NewFlagSet("test", ContinueOnError)
+			tt.setup(f)
+			f.Lookup(tt.wantKV[0]).NoOptDefVal = " "
+			f.Lookup(tt.wantKV[0]).OptargDelimiter = DelimiterDisabled
+
+			got := []string{}
+			store := func(flag *Flag, value string) error {
+				got = append(got, flag.Name, value)
+				return nil
+			}
+			err := f.ParseAll(tt.args, store)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.wantKV) {
+				t.Errorf("got %v, want %v", got, tt.wantKV)
+			}
+
+			// trailing '=' alone is also a literal value
+			bare := strings.TrimSuffix(tt.args[0], tt.wantKV[1]) // "-r" / "-recurse"
+			got = []string{}
+			err = f.ParseAll([]string{bare + "="}, store)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			want := []string{tt.wantKV[0], "="}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("got %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// TestOptargDelimiterDisabledNonPosixNameAsShorthand tests that attached
+// values for NameAsShorthand flags with a separate single-char shorthand
+// slice at the matched shorthand: -recursevalue -> flag "recurse" with
+// value "value" (previously sliced at the single-char shorthand and
+// produced "ecursevalue").
+func TestOptargDelimiterDisabledNonPosixNameAsShorthand(t *testing.T) {
+	f := NewFlagSet("test", ContinueOnError)
+	f.StringN("recurse", "r", "", "recurse")
+	f.Lookup("recurse").NoOptDefVal = " "
+	f.Lookup("recurse").OptargDelimiter = DelimiterDisabled
+
+	got := []string{}
+	store := func(flag *Flag, value string) error {
+		got = append(got, flag.Name, value)
+		return nil
+	}
+	err := f.ParseAll([]string{"-recursevalue"}, store)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []string{"recurse", "value"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// TestNameAsShorthandSameNameAndShorthand tests that registering a
+// NameAsShorthand flag whose name equals its shorthand does not panic
+// (the name is already registered as shorthand).
+func TestNameAsShorthandSameNameAndShorthand(t *testing.T) {
+	f := NewFlagSet("test", ContinueOnError)
+	f.StringN("r", "r", "", "recurse")
+	if f.Lookup("r") == nil {
+		t.Fatal("flag not registered")
+	}
+
+	got := []string{}
+	store := func(flag *Flag, value string) error {
+		got = append(got, flag.Name, value)
+		return nil
+	}
+	err := f.ParseAll([]string{"-rvalue"}, store)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []string{"r", "value"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// TestOptargDelimiterDisabledAttachedRejected tests that when
+// ArgumentStyle excludes AcceptAttached, attached values (including
+// '='-prefixed ones) yield ValueRequiredError rather than a confusing
+// unknown-shorthand error.
+func TestOptargDelimiterDisabledAttachedRejected(t *testing.T) {
+	f := NewFlagSet("test", ContinueOnError)
+	f.StringP("r", "r", "", "recurse")
+	f.Lookup("r").NoOptDefVal = " "
+	f.Lookup("r").OptargDelimiter = DelimiterDisabled
+	f.Lookup("r").ArgumentStyle = AcceptNext | AcceptDelimited
+
+	store := func(flag *Flag, value string) error { return nil }
+	for _, arg := range []string{"-rvalue", "-r=a", "-r="} {
+		err := f.ParseAll([]string{arg}, store)
+		if err == nil {
+			t.Fatalf("expected error for %q, got nil", arg)
+		}
+		var vre *ValueRequiredError
+		if !errors.As(err, &vre) {
+			t.Errorf("for %q: expected ValueRequiredError, got %T: %v", arg, err, err)
+		}
+	}
+}
+
 // TestOptargDelimiterDisabledValueStartingWithShorthandChar tests that a
 // value starting with the shorthand character is parsed correctly:
 // -rrrr -> flag "r" with value "rrr".
@@ -1947,10 +2095,9 @@ func TestOptargDelimiterDisabledLongFlagNotSupported(t *testing.T) {
 	}
 }
 
-// TestOptargDelimiterDisabledPrefixAmbiguity documents that when two flags
-// have shorthands where one is a prefix of the other (e.g. "r" and "root"),
-// findShortFlag may match the shorter shorthand first due to map iteration
-// order. This is a known limitation of the current implementation.
+// TestOptargDelimiterDisabledPrefixAmbiguity tests that when two flags have
+// shorthands where one is a prefix of the other (e.g. "r" and "root"), the
+// longest matching shorthand wins deterministically.
 func TestOptargDelimiterDisabledPrefixAmbiguity(t *testing.T) {
 	f := NewFlagSet("test", ContinueOnError)
 	f.StringS("r", "r", "", "recurse")
@@ -1967,31 +2114,14 @@ func TestOptargDelimiterDisabledPrefixAmbiguity(t *testing.T) {
 		return nil
 	}
 	// -rootvalue could match either "r" (value="ootvalue") or "root"
-	// (value="value"). The current implementation matches whichever
-	// shorthand it encounters first in map iteration, which is
-	// non-deterministic. This test documents that the parse succeeds
-	// without error but may match either flag.
+	// (value="value"). The longest matching shorthand "root" wins.
 	err := f.ParseAll([]string{"-rootvalue"}, store)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(got) < 2 {
-		t.Fatalf("expected flag to be parsed, got %v", got)
-	}
-	// Verify it matched one of the two possible flags.
-	if got[0] != "r" && got[0] != "root" {
-		t.Errorf("expected flag 'r' or 'root', got %q", got[0])
-	}
-	// Verify the value is consistent with whichever flag was matched.
-	var wantVal string
-	switch got[0] {
-	case "r":
-		wantVal = "ootvalue"
-	case "root":
-		wantVal = "value"
-	}
-	if got[1] != wantVal {
-		t.Errorf("for flag %q: got value %q, want %q", got[0], got[1], wantVal)
+	want := []string{"root", "value"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }
 
