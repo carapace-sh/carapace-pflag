@@ -1295,7 +1295,7 @@ func (f *FlagSet) parseNargs(flag *Flag, args []string) (value string, outargs [
 	return formatted, args[len(consumed):]
 }
 
-func (f *FlagSet) findShortFlag(s string) (*Flag, bool) {
+func (f *FlagSet) findShortFlag(s string) (*Flag, string, bool) {
 	// Exact shorthand match takes priority. Fast path for the default '='
 	// delimiter resolves by direct map lookup; since OptargDelimiter is
 	// mutable on Flag, the hit is verified and anything else falls back to
@@ -1305,31 +1305,32 @@ func (f *FlagSet) findShortFlag(s string) (*Flag, bool) {
 		name = s[:i]
 	}
 	if flag, ok := f.shorthands[name]; ok && flag.OptargDelimiter == '=' {
-		return flag, true
+		return flag, name, true
 	}
 
 	var best *Flag
-	bestLen := 0
+	matched := ""
 	for shorthand, flag := range f.shorthands {
 		if name := strings.SplitN(s, string(flag.OptargDelimiter), 2)[0]; name == shorthand {
-			return flag, true
+			return flag, shorthand, true
 		}
 		// optarg flags with a disabled delimiter accept directly attached
 		// values: "rvalue" matches shorthand "r". Prefer the longest matching
 		// shorthand to reduce ambiguity when one shorthand is a prefix of
 		// another. Exact matches above always win over attached values.
+		// The '=' is treated as a literal value character since the
+		// delimiter is disabled (e.g. "-r=a" matches shorthand "r").
 		if flag.NoOptDefVal != "" && flag.HasDisabledDelimiter() &&
 			strings.HasPrefix(s, shorthand) && len(s) > len(shorthand) &&
-			s[len(shorthand)] != '=' &&
-			len(shorthand) > bestLen {
+			len(shorthand) > len(matched) {
 			best = flag
-			bestLen = len(shorthand)
+			matched = shorthand
 		}
 	}
 	if best != nil {
-		return best, true
+		return best, matched, true
 	}
-	return nil, false
+	return nil, "", false
 }
 
 func (f *FlagSet) parseSingleShortArg(shorthands string, args []string, fn parseFunc) (outShorts string, outArgs []string, err error) {
@@ -1347,7 +1348,7 @@ func (f *FlagSet) parseSingleShortArg(shorthands string, args []string, fn parse
 		name = shorthands
 	}
 
-	flag, exists := f.findShortFlag(name)
+	flag, matched, exists := f.findShortFlag(name)
 	if exists {
 		name = flag.Shorthand
 	}
@@ -1411,9 +1412,12 @@ func (f *FlagSet) parseSingleShortArg(shorthands string, args []string, fn parse
 		// '-f=arg'
 		value = strings.SplitN(shorthands, string(flag.OptargDelimiter), 2)[1]
 		outShorts = ""
-	} else if flag.NoOptDefVal != "" && flag.HasDisabledDelimiter() && flag.AcceptsAttached() && len(shorthands) > len(flag.Shorthand) && shorthands[len(flag.Shorthand)] != '=' {
+	} else if flag.NoOptDefVal != "" && flag.HasDisabledDelimiter() && flag.AcceptsAttached() && len(shorthands) > len(matched) {
 		// '-rvalue' (optarg flag with disabled delimiter, attached value)
-		value = shorthands[len(flag.Shorthand):]
+		// '=' is treated as a literal value character: "-r=a" -> value "=a"
+		// The slice starts at the matched shorthand so NameAsShorthand flags
+		// with a separate single-char shorthand slice correctly.
+		value = shorthands[len(matched):]
 		outShorts = ""
 	} else if flag.NoOptDefVal != "" && flag.AcceptsDelimited() && (f.IsPosix() || shorthands == flag.Shorthand) {
 		// '-f' (arg was optional)
