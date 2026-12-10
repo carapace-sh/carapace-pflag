@@ -1077,7 +1077,7 @@ func (f *FlagSet) AddFlag(flag *Flag) {
 	}
 	f.shorthands[flag.Shorthand] = flag
 
-	if flag.Mode == NameAsShorthand { // add the name as shorthand as well
+	if flag.Mode == NameAsShorthand && flag.Name != flag.Shorthand { // add the name as shorthand as well
 		used, alreadyThere := f.shorthands[flag.Name]
 		if alreadyThere {
 			msg := fmt.Sprintf("unable to redefine %q shorthand in %q flagset: it's already used for %q flag", flag.Name, f.name, used.Name)
@@ -1412,7 +1412,17 @@ func (f *FlagSet) parseSingleShortArg(shorthands string, args []string, fn parse
 		// '-f=arg'
 		value = strings.SplitN(shorthands, string(flag.OptargDelimiter), 2)[1]
 		outShorts = ""
-	} else if flag.NoOptDefVal != "" && flag.HasDisabledDelimiter() && flag.AcceptsAttached() && len(shorthands) > len(matched) {
+	} else if flag.NoOptDefVal != "" && flag.HasDisabledDelimiter() && len(shorthands) > len(matched) {
+		if !flag.AcceptsAttached() {
+			// attached form is rejected by ArgumentStyle
+			err = f.fail(&ValueRequiredError{
+				flag:                flag,
+				specifiedName:       name,
+				specifiedShorthands: shorthands,
+				prefix:              f.Prefix(),
+			})
+			return
+		}
 		// '-rvalue' (optarg flag with disabled delimiter, attached value)
 		// '=' is treated as a literal value character: "-r=a" -> value "=a"
 		// The slice starts at the matched shorthand so NameAsShorthand flags
